@@ -6,6 +6,7 @@ Benchmarks will (of course) depend on the speed of the system on which they're r
 import time
 
 import jax
+import jax.numpy as jnp
 
 from pareto_curve_trainer.example_fixtures import (
     example_metrics_fn,
@@ -95,12 +96,15 @@ def benchmark_training_with_history(
 
     elapsed_time = end_time - start_time
     print(f"Runtime: {elapsed_time:.4f} seconds.\n")
+    if learned_scores.shape[-1] == 1:
+        print(f"Best score: {jnp.max(learned_scores)}")
 
 
-print("""Benchmarking with two group ranking objectives and four components:
+print("""Benchmarking with two group ranking objectives and five components:
   * two scalar components,
   * one catmap component,
-  * one pwlcurve component.
+  * one pwlcurve component,
+  * one 2x2 lattice component.
 """)
 
 # For efficiency, ranking metrics get bound to their data.
@@ -157,10 +161,11 @@ benchmark_training_with_history(
     metrics_fn=ranking_metrics_fn_1m,
 )
 
-print("""\nBenchmarking with two MSE objectives and four components:
+print("""\nBenchmarking with two MSE objectives and five components:
   * two scalar components,
   * one catmap component,
-  * one pwlcurve component.
+  * one pwlcurve component,
+  * one 2x2 lattice component.
 """)
 
 benchmark_training(

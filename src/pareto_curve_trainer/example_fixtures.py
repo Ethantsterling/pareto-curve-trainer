@@ -7,6 +7,7 @@ import jax.numpy as jnp
 
 from pareto_curve_trainer import metrics, population
 from pareto_curve_trainer.component_catmap import Catmap, InternalCatmap
+from pareto_curve_trainer.component_lattice import Lattice2x2
 from pareto_curve_trainer.component_pwlcurve import Pwlcurve, StructPwlcurve
 from pareto_curve_trainer.component_scalar import Scalar
 from pareto_curve_trainer.component_utils import Mono
@@ -61,6 +62,7 @@ test_target_components = {
     ).as_struct_pwlcurves()[0],
     "scalar_1": wrapped_scalar(s=0.3),
     "scalar_2": wrapped_scalar(s=0.8),
+    "lattice": Lattice2x2(jnp.array([0.0]), jnp.array([0.5]), jnp.array([0.7]), jnp.array([0.8])),
     "catmap": InternalCatmap(jnp.array([0.2, 0.9, 0.5])),
 }
 
@@ -73,6 +75,7 @@ test_target_components_2 = {
     ).as_struct_pwlcurves()[0],
     "scalar_1": wrapped_scalar(s=0.5),
     "scalar_2": wrapped_scalar(s=0.8),
+    "lattice": Lattice2x2(jnp.array([0.0]), jnp.array([0.8]), jnp.array([0.6]), jnp.array([0.9])),
     "catmap": InternalCatmap(jnp.array([0.2, 0.6, 0.7])),
 }
 
@@ -86,12 +89,13 @@ def example_model_fn(components, xs):
     # a constant shift in y, we'll make sure the Catmap's output gets multiplied
     # by unique x-values.
     cat_x = components["catmap"].eval(xs["cat_x"]) * xs["cat_multiplier_x"]
-    return scalar_1 + scalar_2 + cat_x + curve
+    lattice = components["lattice"].eval(xs["lattice_x"], xs["lattice_y"])
+    return scalar_1 + scalar_2 + cat_x + curve + lattice
 
 
 def generate_xs(num_training_points, random_seed=102394):
     """Generate xs suitable for the model in example_fixtures.py"""
-    keys = jax.random.split(jax.random.key(random_seed), num=6)
+    keys = jax.random.split(jax.random.key(random_seed), num=8)
     # For group tasks, let's make the groups 20 points long on average.
     num_groups = num_training_points // 20
     xs = {
@@ -100,8 +104,10 @@ def generate_xs(num_training_points, random_seed=102394):
         "scalar_x2": jax.random.uniform(keys[2], shape=num_training_points),
         "cat_x": jax.random.randint(keys[3], shape=num_training_points, minval=0, maxval=3),
         "cat_multiplier_x": jax.random.uniform(keys[4], shape=num_training_points),
+        "lattice_x": jax.random.uniform(keys[5], shape=num_training_points),
+        "lattice_y": jax.random.uniform(keys[6], shape=num_training_points),
         "groups": jax.random.randint(
-            keys[5], shape=num_training_points, minval=0, maxval=num_groups
+            keys[7], shape=num_training_points, minval=0, maxval=num_groups
         ),
     }
     # Labels belong in the xs. The metrics are responsible for extracting them for use.
@@ -118,6 +124,14 @@ test_components = {
     "scalar_1": Scalar(jnp.array([0.7]), smin=jnp.array([0.0]), smax=jnp.array([1.0])),
     "scalar_2": Scalar(jnp.array([0.2]), smin=jnp.array([0.0]), smax=jnp.array([1.0])),
     "catmap": Catmap(InternalCatmap(jnp.array([[0.4, 0.4, 0.1]])), ymin=0.0, ymax=1.0),
+    "lattice": Lattice2x2(
+        jnp.array([0.4]),
+        jnp.array([0.5]),
+        jnp.array([0.6]),
+        jnp.array([0.7]),
+        mono_x=Mono.UP,
+        mono_y=Mono.UP,
+    ),
 }
 
 
