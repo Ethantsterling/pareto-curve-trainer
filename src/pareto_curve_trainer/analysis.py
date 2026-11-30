@@ -4,6 +4,7 @@ import altair as alt
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import pandas as pd
 
 from pareto_curve_trainer import component_catmap, component_pwlcurve, component_scalar, transforms
 
@@ -53,16 +54,16 @@ def plot_2d(
     return alt.Chart(df).mark_circle(size=60).encode(**params).interactive()
 
 
-def shuffle_importance(
+def shuffle_importance_dict(
     xs: dict[jnp.array],
     components: dict,
     model_fn,
     metrics_fn,
-    features: dict,
+    features: list[str],
     key=jax.random.key(8345),
 ) -> dict[jnp.array]:
     """Measure the metric loss from shuffling features."""
-    baseline = jnp.array(metrics_fn(xs, model_fn(components, xs)))
+    baseline = metrics_fn(xs, model_fn(components, xs))
     keys = jax.random.split(key, num=len(features))
 
     metric_diffs = {}
@@ -70,13 +71,29 @@ def shuffle_importance(
         feature_x = xs[feature]
         shuffled_feature_x = jax.random.permutation(fkey, feature_x)
         # Calculate metrics with the one feature ablated through shuffling.
-        xs[feature] = shuffled_feature_x
-        shuffled_metrics_x = jnp.array(metrics_fn(xs, model_fn(components, xs)))
-        metric_diffs[feature] = shuffled_metrics_x - baseline
-        # Restore xs.
-        xs[feature] = feature_x
+        try:
+            xs[feature] = shuffled_feature_x
+            shuffled_metrics_x = metrics_fn(xs, model_fn(components, xs))
+            metric_diffs[feature] = {
+                name: shuffled_metrics_x[name] - baseline[name] for name in baseline
+            }
+        finally:  # Restore xs. Uses `finally` so we don't damage the dataset even if we fail.
+            xs[feature] = feature_x
 
     return metric_diffs
+
+
+def shuffle_importance(
+    xs: dict[jnp.array],
+    components: dict,
+    model_fn,
+    metrics_fn,
+    features: list[str],
+    key=jax.random.key(8345),
+) -> dict[jnp.array]:
+    """Measure the metric loss from shuffling features."""
+    si_dict = shuffle_importance_dict(xs, components, model_fn, metrics_fn, features, key)
+    return pd.DataFrame(si_dict).T
 
 
 def plot_pwlcurve(pwlcurve: component_pwlcurve.Pwlcurve, name: str):
