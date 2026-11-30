@@ -90,7 +90,7 @@ def example_model_fn(components, xs):
     # by unique x-values.
     cat_x = components["catmap"].eval(xs["cat_x"]) * xs["cat_multiplier_x"]
     lattice = components["lattice"].eval(xs["lattice_x"], xs["lattice_y"])
-    return scalar_1 + scalar_2 + cat_x + curve + lattice
+    return {"score": scalar_1 + scalar_2 + cat_x + curve + lattice}
 
 
 def generate_xs(num_training_points, random_seed=102394):
@@ -111,8 +111,8 @@ def generate_xs(num_training_points, random_seed=102394):
         ),
     }
     # Labels belong in the xs. The metrics are responsible for extracting them for use.
-    xs["label"] = example_model_fn(test_target_components, xs)
-    xs["label_2"] = example_model_fn(test_target_components_2, xs)
+    xs["label"] = example_model_fn(test_target_components, xs)["score"]
+    xs["label_2"] = example_model_fn(test_target_components_2, xs)["score"]
     return xs
 
 
@@ -137,7 +137,7 @@ test_components = {
 
 def example_metric_fn(labels, predictions) -> jnp.ndarray:
     """A very simple metric function that just emits MSE against the labels."""
-    return metrics.mse_fn(labels, predictions)
+    return {"mse": metrics.mse_fn(labels, predictions)}
 
 
 # Eventually we'll want the metrics_fn to return a dictionary, I think?
@@ -146,9 +146,10 @@ def example_metrics_fn(xs, predictions):
     """A simple two-metric function for multiobjective training."""
     # predictions should be (population_size, data_size).
     # Metrics like mse_fn are built to handle that.
-    mse_1 = metrics.mse_fn(xs["label"], predictions)
-    mse_2 = metrics.mse_fn(xs["label_2"], predictions)
-    return mse_1, mse_2
+    score = predictions["score"]
+    mse_1 = metrics.mse_fn(xs["label"], score)
+    mse_2 = metrics.mse_fn(xs["label_2"], score)
+    return {"mse_1": mse_1, "mse_2": mse_2}
 
 
 class ExampleRankedMetrics(NamedTuple):
@@ -160,10 +161,10 @@ class ExampleRankedMetrics(NamedTuple):
     def __call__(self, xs, predictions):
         groups = xs["groups"]
         # This sort is the slowest part of training.
-        order = metrics.group_rank(predictions, groups)
+        order = metrics.group_rank(predictions["score"], groups)
         ndcg_score_1 = self.ncdg_metric_1.eval(xs["label"][order])
         ndcg_score_2 = self.ncdg_metric_2.eval(xs["label_2"][order])
-        return ndcg_score_1, ndcg_score_2
+        return {"ndcg_score_1": ndcg_score_1, "ndcg_score_2": ndcg_score_2}
 
 
 def make_example_ranked_metrics_fn(xs):

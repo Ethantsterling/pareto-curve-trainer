@@ -44,7 +44,9 @@ def test_population_ids_with_limits():
 
 
 def test_learned_metrics():
-    assert learned_metrics.shape == (POPULATION_SIZE, NUM_METRICS)
+    assert len(learned_metrics) == NUM_METRICS
+    for metric_array in learned_metrics.values():
+        assert metric_array.shape == (POPULATION_SIZE,)
     assert learned_population.num_trials() == POPULATION_SIZE
 
 
@@ -68,7 +70,9 @@ learned_population_onranked, learned_metrics_onranked = population_train(
 
 
 def test_ranking_learned_metrics():
-    assert learned_metrics_onranked.shape == (POPULATION_SIZE, NUM_METRICS)
+    assert len(learned_metrics_onranked) == NUM_METRICS
+    for metric_array in learned_metrics_onranked.values():
+        assert metric_array.shape == (POPULATION_SIZE,)
     assert learned_population_onranked.num_trials() == POPULATION_SIZE
 
 
@@ -89,10 +93,14 @@ learned_pop, learned_metrics, history_pop, history_metrics = history_population_
 
 
 def test_history_size():
-    assert learned_metrics.shape == (POPULATION_SIZE, NUM_METRICS)
+    assert len(learned_metrics) == NUM_METRICS
+    for metric_array in learned_metrics_onranked.values():
+        assert metric_array.shape == (POPULATION_SIZE,)
     assert learned_pop.num_trials() == POPULATION_SIZE
     # History should have own row per step.
-    assert history_metrics.shape == (NUM_STEPS, NUM_METRICS)
+    assert len(history_metrics) == NUM_METRICS
+    for metric_array in history_metrics.values():
+        assert metric_array.shape == (NUM_STEPS,)
     assert history_pop.num_trials() == NUM_STEPS
     assert jnp.array_equal(history_pop.trial_ids, jnp.arange(1, NUM_STEPS + 1))
 

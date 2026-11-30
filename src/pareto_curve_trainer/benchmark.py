@@ -59,7 +59,7 @@ def benchmark_training(
             num_steps=num_steps,
             random_key=jax.random.key(5),
         )
-        learned_scores.block_until_ready()
+        next(iter(learned_scores.values())).block_until_ready()
         end_time = time.perf_counter()
 
     elapsed_time = end_time - start_time
@@ -91,13 +91,14 @@ def benchmark_training_with_history(
             num_steps=num_steps,
             random_key=jax.random.key(5),
         )
-        learned_scores.block_until_ready()
+        first_score = next(iter(learned_scores.values()))
+        first_score.block_until_ready()
         end_time = time.perf_counter()
 
     elapsed_time = end_time - start_time
     print(f"Runtime: {elapsed_time:.4f} seconds.\n")
-    if learned_scores.shape[-1] == 1:
-        print(f"Best score: {jnp.max(learned_scores)}")
+    if len(learned_scores) == 1:
+        print(f"Best score: {jnp.max(first_score)}")
 
 
 print("""Benchmarking with two group ranking objectives and five components:

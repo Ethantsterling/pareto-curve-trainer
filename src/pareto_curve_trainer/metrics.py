@@ -8,6 +8,8 @@ import jax.numpy as jnp
 
 from pareto_curve_trainer import metrics_util
 
+type MetricsFn = Callable[[dict[str, jax.Array], dict[str, jax.Array]], dict[str, jax.Array]]
+
 
 #####################
 # Pointwise Metrics #

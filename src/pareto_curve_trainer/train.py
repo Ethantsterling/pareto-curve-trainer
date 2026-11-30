@@ -6,8 +6,18 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+from pareto_curve_trainer.metrics import MetricsFn
 from pareto_curve_trainer.population import Population
 from pareto_curve_trainer.selection import select
+
+
+def _concatenate_dicts(d1, d2):
+    assert d1.keys() == d2.keys()
+    return {key: jnp.concatenate([d1[key], d2[key]]) for key in d1}
+
+
+def _filter_dict(d, indices):
+    return {key: d[key][indices] for key in d}
 
 
 def _one_trial_metrics_fn(xs, model_fn, metrics_fn):
@@ -34,71 +44,91 @@ def _metrics_fn_as_pytree(metrics_fn):
     return _WrappedMetric()
 
 
-def _population_train_one_step(
+def _select_from_dict(metrics: dict[str, jax.Array], target_size: int, priority_score: str | None):
+    """Format dictionary metrics for selection.select."""
+    priority = None
+    if priority_score:
+        # Separate the priority score from the other metrics.
+        priority = metrics[priority_score]
+        metrics = {key: metrics[key] for key in metrics if key != priority_score}
+    metrics_as_array = jnp.stack(metrics.values(), axis=1)
+    return select(scores=metrics_as_array, target_size=target_size, priority_score=priority)
+
+
+def _history_population_train_one_step(
     *,
     xs: dict[str, jnp.ndarray],
     population: Population,
     population_metrics: jnp.ndarray,  #  2D (population_size, num_metrics) array
-    metrics_fn,  # Function that evalutes and returns our metrics.
+    metrics_fn: MetricsFn,  # Function that evalutes and returns our metrics.
     model_fn,
     update_scale: float,
     next_trial_id: int,
     random_key: jax.Array,
-) -> tuple[Population, jnp.ndarray, jnp.ndarray, int]:
-    """Grows, mutates, and culls the population."""
+    priority_score: str | None = None,
+) -> tuple[tuple[Population, jnp.ndarray], tuple[Population, jnp.ndarray], jnp.ndarray, int]:
+    """Grows, mutates, and culls the population. Returns mutated & culled populations both."""
     new_population, new_key = population.perturbed(update_scale, random_key, first_id=next_trial_id)
     max_trial_id = new_population.max_trial_id()
 
     # Run evals one row at a time inside a jax.lax.map.
     # If we ran .eval directly, it would take O(population_size * data_size) memory,
     # which can exceed memory limits for larger populations or data.
-    # TODO: benchmark whether .map(batch_size=...) param matters to speed up calculation
-    # in setups where we can afford the memory.
     one_trial_fn = _one_trial_metrics_fn(xs, model_fn, metrics_fn)
     new_population_metrics = jax.lax.map(one_trial_fn, new_population.components)
-    new_population_metrics = jnp.stack(new_population_metrics, axis=1)
 
     combined_population = population.stack(new_population)
-    combined_population_metrics = jnp.concatenate([population_metrics, new_population_metrics])
+    combined_population_metrics = _concatenate_dicts(population_metrics, new_population_metrics)
 
     # We filter by indices instead of boolean mask for ease of jitting.
     # JAX needs to know the size of each array at jitting time. The size of arr[indices] depends
     # only on the size of indices, not the values of the indices contents, which works for jitting.
     # The size of arr[bool_mask] depends on the values in bool_mask, which would break jitting.
-    kept_indices = select(combined_population_metrics, target_size=len(population_metrics))
+    kept_indices = _select_from_dict(
+        combined_population_metrics,
+        priority_score=priority_score,
+        target_size=population.num_trials(),
+    )
     kept_population = combined_population.filter(kept_indices)
-    kept_population_metrics = combined_population_metrics[kept_indices]
+    kept_population_metrics = _filter_dict(combined_population_metrics, kept_indices)
 
-    # TODO: profile to see if selection costs a meaningful fraction of the runtime.
-    # Most likely, the model & metric evals dominate the cost.
-    # Also maybe special-case selection when there's just one metric, to save compute.
-    # TODO: to support recording the training history, make this function also return
-    # new_population and new_population_metrics?
-    # Or split this function into split and mutate functions, and have the higher-level function
-    # handle it.
+    return (
+        (kept_population, kept_population_metrics),
+        (new_population, new_population_metrics),
+        new_key,
+        max_trial_id,
+    )
+
+
+def _population_train_one_step(**kwargs):
+    """Wraps _history_population_train_one_step to discard the history."""
+    (
+        (kept_population, kept_population_metrics),
+        (_, _),
+        new_key,
+        max_trial_id,
+    ) = _history_population_train_one_step(**kwargs)
     return kept_population, kept_population_metrics, new_key, max_trial_id
 
 
-# @jax.jit(static_argnames=['metrics_fn', 'model_fn'])
 @jax.jit(static_argnames=["model_fn"])
 def _jitted_population_train(
     *,
     xs: dict[str, jnp.ndarray],
     population: Population,  # This must be already filled.
-    metrics_fn,  #: Metrics callable that knows where in xs to find the labels.
+    metrics_fn: MetricsFn,  #: Metrics callable that knows where in xs to find the labels.
     model_fn,
     num_steps: int = 100,
     max_scale: float = 0.1,
     scale_progression: float = 1.0,
     random_key: jax.Array = jax.random.key(12345),
+    priority_score: str | None = None,
 ) -> tuple[Population, jnp.ndarray]:
     """Returns the trained curves and also the associated metric score. Jitted for performance."""
     scale = max_scale
 
     one_trial_fn = _one_trial_metrics_fn(xs, model_fn, metrics_fn)
     population_metrics = jax.lax.map(one_trial_fn, population.components)
-    population_metrics = jnp.stack(population_metrics, axis=1)
-
     max_trial_id = jnp.max(population.trial_ids)
 
     def _train_one_step(_, val):
@@ -112,6 +142,7 @@ def _jitted_population_train(
             model_fn=model_fn,
             update_scale=scale,
             next_trial_id=max_trial_id + 1,
+            priority_score=priority_score,
             random_key=random_key,
         )
 
@@ -143,12 +174,13 @@ def population_train(
     *,
     xs: dict[str, jnp.ndarray],
     population: Population,
-    metrics_fn,
+    metrics_fn: MetricsFn,
     model_fn,
     population_size: int = 50,
     num_steps: int = 100_000,
     max_scale: float = 0.1,
     min_scale: float = 0.01,
+    priority_score: str | None = None,
     random_key: jax.Array = jax.random.key(12345),
 ) -> tuple[Population, jnp.ndarray]:
     """A non-jitted wrapper that sets up and runs a population-based training."""
@@ -166,47 +198,7 @@ def population_train(
         max_scale=max_scale,
         scale_progression=scale_progression,
         random_key=random_key,
-    )
-
-
-def _history_population_train_one_step(
-    *,
-    xs: dict[str, jnp.ndarray],
-    population: Population,
-    population_metrics: jnp.ndarray,  #  2D (population_size, num_metrics) array
-    metrics_fn,  # Function that evalutes and returns our metrics.
-    model_fn,
-    update_scale: float,
-    next_trial_id: int,
-    random_key: jax.Array,
-) -> tuple[tuple[Population, jnp.ndarray], tuple[Population, jnp.ndarray], jnp.ndarray, int]:
-    """Grows, mutates, and culls the population. Returns mutated & culled populations both."""
-    new_population, new_key = population.perturbed(update_scale, random_key, first_id=next_trial_id)
-    max_trial_id = new_population.max_trial_id()
-
-    # Run evals one row at a time inside a jax.lax.map.
-    # If we ran .eval directly, it would take O(population_size * data_size) memory,
-    # which can exceed memory limits for larger populations or data.
-    one_trial_fn = _one_trial_metrics_fn(xs, model_fn, metrics_fn)
-    new_population_metrics = jax.lax.map(one_trial_fn, new_population.components)
-    new_population_metrics = jnp.stack(new_population_metrics, axis=1)
-
-    combined_population = population.stack(new_population)
-    combined_population_metrics = jnp.concatenate([population_metrics, new_population_metrics])
-
-    # We filter by indices instead of boolean mask for ease of jitting.
-    # JAX needs to know the size of each array at jitting time. The size of arr[indices] depends
-    # only on the size of indices, not the values of the indices contents, which works for jitting.
-    # The size of arr[bool_mask] depends on the values in bool_mask, which would break jitting.
-    kept_indices = select(combined_population_metrics, target_size=len(population_metrics))
-    kept_population = combined_population.filter(kept_indices)
-    kept_population_metrics = combined_population_metrics[kept_indices]
-
-    return (
-        (kept_population, kept_population_metrics),
-        (new_population, new_population_metrics),
-        new_key,
-        max_trial_id,
+        priority_score=priority_score,
     )
 
 
@@ -215,19 +207,19 @@ def _jitted_history_population_train(
     *,
     xs: dict[str, jnp.ndarray],
     population: Population,  # This must be already filled.
-    metrics_fn,  #: Metrics callable that knows where in xs to find the labels.
+    metrics_fn: MetricsFn,  #: Metrics callable that knows where in xs to find the labels.
     model_fn,
     num_steps: int,
     max_scale: float,
     scale_progression: float,
     random_key: jax.Array,
+    priority_score: str | None = None,
 ) -> tuple[Population, jnp.ndarray, Population, jnp.ndarray]:
     """Returns the trained curves and also the associated metric score. Jitted for performance."""
     scale = max_scale
 
     one_trial_fn = _one_trial_metrics_fn(xs, model_fn, metrics_fn)
     population_metrics = jax.lax.map(one_trial_fn, population.components)
-    population_metrics = jnp.stack(population_metrics, axis=1)
     max_trial_id = jnp.max(population.trial_ids)
 
     def _train_one_step(carry, _):
@@ -241,6 +233,7 @@ def _jitted_history_population_train(
             model_fn=model_fn,
             update_scale=scale,
             next_trial_id=max_trial_id + 1,
+            priority_score=priority_score,
             random_key=random_key,
         )
         new_scale = scale * scale_progression
@@ -260,8 +253,14 @@ def _jitted_history_population_train(
     full_population, full_population_metrics = history
     # scan stacks the population/metrics along an additional axis, and doesn't record the initial
     # population, so we have to stack them up before returning.
-    full_population_metrics = jnp.concatenate(full_population_metrics, axis=0)
-    full_population_metrics = jnp.concatenate([population_metrics, full_population_metrics])
+    full_population_metrics = {
+        key: jnp.concatenate(full_population_metrics[key], axis=0)
+        for key in full_population_metrics
+    }
+    full_population_metrics = {
+        key: jnp.concatenate([population_metrics[key], full_population_metrics[key]])
+        for key in full_population_metrics
+    }
     full_population = full_population.verticalize()
     full_population = population.stack(full_population)
 
@@ -272,12 +271,13 @@ def history_population_train(
     *,
     xs: dict[str, jnp.ndarray],
     population: Population,
-    metrics_fn,
+    metrics_fn: MetricsFn,
     model_fn,
     population_size: int = 50,
     num_steps: int = 100_000,
     max_scale: float = 0.1,
     min_scale: float = 0.01,
+    priority_score: str | None = None,
     random_key: jax.Array = jax.random.key(12345),
 ) -> tuple[Population, jnp.ndarray, Population, jnp.ndarray]:
     """A non-jitted wrapper that sets up and runs a population-based training."""
@@ -295,4 +295,5 @@ def history_population_train(
         max_scale=max_scale,
         scale_progression=scale_progression,
         random_key=random_key,
+        priority_score=priority_score,
     )
